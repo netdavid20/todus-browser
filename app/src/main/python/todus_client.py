@@ -50,7 +50,7 @@ def _sender_loop():
             _log("📤 Enviado: " + msg[:80])
         except Exception as e:
             _log("❌ send error: " + str(e))
-        time.sleep(0.005)
+        time.sleep(0.01)
 
 
 def send_proxy(req_id, url, method, headers_json):
@@ -78,11 +78,36 @@ def send_proxy(req_id, url, method, headers_json):
             "headers": {},
             "gzip": False,
             "status": None,
+            "started": False,
         }
 
     payload = {"id": req_id, "url": url, "method": method, "headers": filtered}
     send_queue.put("PROXY:" + json.dumps(payload))
     return True
+
+
+def _start_stream(req_id, entry, data_b64):
+    """Avisa a Java que empiece a leer el stream."""
+    try:
+        jclass("cu.todusbrowser.TodusBridge").onStreamStart(
+            req_id,
+            int(entry["status"] or 200),
+            json.dumps(entry["headers"]),
+        )
+        entry["started"] = True
+    except Exception as e:
+        _log("stream start error: " + str(e))
+
+    if data_b64:
+        _push_chunk(req_id, data_b64)
+
+
+def _push_chunk(req_id, data_b64):
+    try:
+        raw = base64.b64decode(data_b64)
+        jclass("cu.todusbrowser.TodusBridge").onStreamChunk(req_id, raw)
+    except Exception as e:
+        _log("chunk error: " + str(e))
 
 
 def _listener_loop():
@@ -91,13 +116,12 @@ def _listener_loop():
             if not isinstance(msg, dict):
                 return
             body = msg.get("body") or msg.get("text") or ""
-            de = (msg.get("from") or "").split("@")[0].split("/")[0]
-            if de != SERVER_PHONE:
-                _log("📩 De " + de + ": " + body[:80])
+            if not body:
                 return
 
             if body.startswith("PROXY_RESP:"):
                 _handle_resp(json.loads(body.split(":", 1)[1]))
+                return
             elif body.startswith("PROXY_ERROR:"):
                 data = json.loads(body.split(":", 1)[1])
                 req_id = data.get("id")
@@ -105,10 +129,10 @@ def _listener_loop():
                     pending.pop(req_id, None)
                 _log("❌ Server error: " + str(data.get("error", "?")))
                 try:
-                    jclass("cu.todusbrowser.TodusBridge").onError(
-                        req_id, str(data.get("error", "unknown")))
-                except Exception as e:
-                    _log("cb error: " + str(e))
+                    jclass("cu.todusbrowser.TodusBridge").onStreamEnd(req_id)
+                except Exception:
+                    pass
+                return
         except Exception as e:
             _log("callback error: " + str(e))
 
@@ -133,37 +157,18 @@ def _handle_resp(data):
             entry["status"] = data["status"]
         if data.get("gzip") is not None:
             entry["gzip"] = data["gzip"]
-        if data.get("data"):
-            entry["chunks"].append(data["data"])
         is_final = bool(data.get("final", False))
-        if is_final:
-            del pending[req_id]
 
-    if not is_final:
-        return
+    # Si el stream no ha empezado, avisamos a Java con el primer chunk
+    if not entry["started"] and data.get("data"):
+        _start_stream(req_id, entry, data["data"])
+    elif entry["started"] and data.get("data"):
+        _push_chunk(req_id, data["data"])
 
-    try:
-        b64 = "".join(entry["chunks"])
-        raw = base64.b64decode(b64) if b64 else b""
-        if entry["gzip"]:
-            try:
-                raw = gzip.decompress(raw)
-            except Exception as e:
-                _log("gzip error: " + str(e))
-
-        _log("📥 Respuesta id=" + str(req_id) +
-             " status=" + str(entry["status"]) +
-             " size=" + str(len(raw)))
-
-        jclass("cu.todusbrowser.TodusBridge").onResponse(
-            req_id,
-            int(entry["status"] or 200),
-            json.dumps(entry["headers"]),
-            raw,
-        )
-    except Exception as e:
-        _log("finalize error: " + str(e))
+    if is_final:
+        with pending_lock:
+            pending.pop(req_id, None)
         try:
-            jclass("cu.todusbrowser.TodusBridge").onError(req_id, str(e))
-        except Exception:
-            pass
+            jclass("cu.todusbrowser.TodusBridge").onStreamEnd(req_id)
+        except Exception as e:
+            _log("stream end error: " + str(e))
