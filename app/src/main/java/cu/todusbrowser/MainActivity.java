@@ -28,6 +28,7 @@ public class MainActivity extends AppCompatActivity {
     private static boolean logVisible = false;
 
     private WebView webView;
+    private EditText urlBar;
 
     public static void appendLog(String msg) {
         Log.d(TAG, msg);
@@ -88,42 +89,56 @@ public class MainActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Barra superior con botón de Log
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setBackgroundColor(0xFF222222);
-        topBar.setPadding(8, 8, 8, 8);
-        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT);
-        topBar.setLayoutParams(topLp);
+        // ===== BARRA DE URL =====
+        LinearLayout urlBarLayout = new LinearLayout(this);
+        urlBarLayout.setOrientation(LinearLayout.HORIZONTAL);
+        urlBarLayout.setBackgroundColor(0xFF222222);
+        urlBarLayout.setPadding(8, 8, 8, 8);
 
-        TextView title = new TextView(this);
-        title.setText("ToDus Browser");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(16);
-        title.setPadding(8, 0, 0, 0);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+        urlBar = new EditText(this);
+        urlBar.setHint("Escribe una URL o búsqueda");
+        urlBar.setTextSize(14);
+        urlBar.setSingleLine(true);
+        urlBar.setBackgroundColor(0xFFFFFFFF);
+        urlBar.setTextColor(0xFF000000);
+        urlBar.setPadding(12, 8, 12, 8);
+        LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        title.setLayoutParams(titleLp);
+        urlBar.setLayoutParams(urlLp);
+
+        Button goBtn = new Button(this);
+        goBtn.setText("Ir");
+        goBtn.setTextSize(12);
+        goBtn.setAllCaps(false);
+        goBtn.setOnClickListener(v -> goToUrl());
+
+        Button reloadBtn = new Button(this);
+        reloadBtn.setText("⟳");
+        reloadBtn.setTextSize(16);
+        reloadBtn.setAllCaps(false);
+        reloadBtn.setOnClickListener(v -> {
+            if (webView != null) webView.reload();
+        });
 
         Button logBtn = new Button(this);
-        logBtn.setText("Ver Log");
+        logBtn.setText("Log");
         logBtn.setTextSize(12);
         logBtn.setAllCaps(false);
         logBtn.setOnClickListener(v -> toggleLog());
 
-        topBar.addView(title);
-        topBar.addView(logBtn);
+        urlBarLayout.addView(urlBar);
+        urlBarLayout.addView(goBtn);
+        urlBarLayout.addView(reloadBtn);
+        urlBarLayout.addView(logBtn);
 
-        // WebView a pantalla completa (ocupa todo lo demás)
+        // ===== WebView =====
         webView = new WebView(this);
         LinearLayout.LayoutParams wvLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         webView.setLayoutParams(wvLp);
         webView.setBackgroundColor(0xFFFFFFFF);
 
-        // Panel de log oculto (solo visible al tocar el botón)
+        // ===== Panel de log =====
         logPanel = new LinearLayout(this);
         logPanel.setOrientation(LinearLayout.VERTICAL);
         logPanel.setBackgroundColor(0xFF1E1E1E);
@@ -148,8 +163,7 @@ public class MainActivity extends AppCompatActivity {
 
         logPanel.addView(logScroll);
 
-        // Añadir todo
-        root.addView(topBar);
+        root.addView(urlBarLayout);
         root.addView(webView);
         root.addView(logPanel);
         setContentView(root);
@@ -192,10 +206,25 @@ public class MainActivity extends AppCompatActivity {
                                    Toast.LENGTH_LONG).show();
                 }
                 webView.setWebViewClient(new TodusWebViewClient());
-                appendLog("🌐 Cargando página de prueba...");
-                webView.loadUrl("https://www.google.com");
+                appendLog("🌐 Listo. Escribe una URL arriba.");
             });
         }, "todus-wait").start();
+    }
+
+    private void goToUrl() {
+        String input = urlBar.getText().toString().trim();
+        if (input.isEmpty()) return;
+        String url;
+        if (input.startsWith("http://") || input.startsWith("https://")) {
+            url = input;
+        } else if (input.contains(" ") || !input.contains(".")) {
+            url = "https://www.google.com/search?q=" +
+                  android.net.Uri.encode(input);
+        } else {
+            url = "https://" + input;
+        }
+        appendLog("🔎 " + url);
+        webView.loadUrl(url);
     }
 
     private void toggleLog() {
@@ -211,7 +240,6 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        // Si el log está visible, primero lo oculta
         if (logVisible) {
             toggleLog();
             return;
