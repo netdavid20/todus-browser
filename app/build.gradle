@@ -37,6 +37,7 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'androidx.core:core:1.12.0'
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
 }
 
 chaquopy {
@@ -45,17 +46,19 @@ chaquopy {
         buildPython "python3"
         pip {
             install "todus-sdk"
-            install "requests"
-            install "pysocks"
-            install "cloudscraper"
-            install "websocket-client"
-            install "protobuf"
-            install "pycryptodome"
         }
     }
     sourceSets {
         main {
             srcDir "src/main/python"
         }
+    }
+}
+
+configurations.all {
+    resolutionStrategy {
+        force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
     }
 }
