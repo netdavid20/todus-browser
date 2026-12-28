@@ -3,6 +3,7 @@ package cu.todusbrowser;
 import android.util.Log;
 import android.webkit.*;
 
+import java.io.ByteArrayInputStream;
 import java.util.*;
 
 public class TodusWebViewClient extends WebViewClient {
@@ -15,6 +16,35 @@ public class TodusWebViewClient extends WebViewClient {
 
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return null;
+        }
+
+        // === BLOQUEO DE RECURSOS PESADOS (coincide con el servidor) ===
+        String urlLower = url.toLowerCase();
+        if (urlLower.contains("/xjs/") ||
+            urlLower.contains("/og/_/js") ||
+            urlLower.contains("/og/_/ss") ||
+            urlLower.contains("/gen_204") ||
+            urlLower.contains("/log?format") ||
+            urlLower.contains("favicon.ico") ||
+            urlLower.contains("google-analytics") ||
+            urlLower.contains("googletagmanager") ||
+            urlLower.contains("doubleclick.net") ||
+            urlLower.contains("googlesyndication") ||
+            urlLower.contains("play.google.com/log") ||
+            urlLower.contains("ogads-pa.clients6") ||
+            urlLower.contains("youtube.com/yts") ||
+            urlLower.contains("youtubei.googleapis") ||
+            urlLower.contains("accounts.google.com/ServiceLogin") ||
+            urlLower.contains("consent.google.com") ||
+            urlLower.contains("/async/") ||
+            urlLower.contains("searchbox_sprites") ||
+            urlLower.contains("/images/nav_logo") ||
+            urlLower.contains("fonts.gstatic.com")) {
+
+            Log.d(TAG, "🚫 BLOQUEADO: " + url.substring(0, Math.min(60, url.length())));
+            MainActivity.appendLog("🚫 Bloqueado: " + url.substring(0, Math.min(50, url.length())));
+            return new WebResourceResponse("text/plain", "utf-8",
+                new ByteArrayInputStream(new byte[0]));
         }
 
         String method = request.getMethod();
