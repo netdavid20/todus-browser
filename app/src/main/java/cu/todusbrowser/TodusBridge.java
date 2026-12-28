@@ -8,19 +8,47 @@ import com.chaquo.python.android.AndroidPlatform;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.util.*;
 import java.util.concurrent.*;
 
 public class TodusBridge {
     private static final String TAG = "TodusBridge";
 
-    private static class Pending {
-        final CountDownLatch latch = new CountDownLatch(1);
-        volatile WebResourceResponse response;
-        volatile String error;
+    public static class Stream {
+        public final PipedOutputStream out;
+        public final PipedInputStream in;
+        public volatile boolean closed = false;
+        public volatile String mime = "text/html";
+        public volatile String enc = "utf-8";
+        public volatile int status = 200;
+        public volatile Map<String, String> headers = new HashMap<>();
+
+        public Stream() throws IOException {
+            this.in = new PipedInputStream(256 * 1024);
+            this.out = new PipedOutputStream(this.in);
+        }
+
+        public synchronized void write(byte[] data) {
+            if (closed) return;
+            try {
+                out.write(data);
+                out.flush();
+            } catch (IOException e) {
+                closed = true;
+            }
+        }
+
+        public synchronized void close() {
+            if (closed) return;
+            closed = true;
+            try { out.close(); } catch (IOException ignored) {}
+        }
     }
 
-    private static final Map<String, Pending> pending = new ConcurrentHashMap<>();
+    private static final Map<String, Stream> streams = new ConcurrentHashMap<>();
 
     public static void init(Context ctx, String phone) {
         if (!Python.isStarted()) {
@@ -54,10 +82,11 @@ public class TodusBridge {
 
         String reqId = Long.toHexString(System.currentTimeMillis())
                      + Integer.toHexString(new Random().nextInt(0xFFFF));
-        Pending p = new Pending();
-        pending.put(reqId, p);
 
         try {
+            Stream s = new Stream();
+            streams.put(reqId, s);
+
             JSONObject hdrJson = new JSONObject();
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 hdrJson.put(e.getKey(), e.getValue());
@@ -66,26 +95,29 @@ public class TodusBridge {
             Python.getInstance().getModule("todus_client")
                 .callAttr("send_proxy", reqId, url, method, hdrJson.toString());
 
-            boolean ok = p.latch.await(120, TimeUnit.SECONDS);
-            if (!ok) {
-                Log.w(TAG, "timeout: " + url);
-                return err(504, "Gateway Timeout", "ToDus tardó demasiado");
+            // Bloquear hasta que llegue el primer chunk (definirá headers)
+            // esperamos a que status != 200 inicial o headers lleguen
+            long start = System.currentTimeMillis();
+            while (s.headers.isEmpty() && !s.closed && System.currentTimeMillis() - start < 60000) {
+                Thread.sleep(50);
             }
-            if (p.error != null) {
-                return err(502, "Bad Gateway", p.error);
+            if (s.headers.isEmpty() && s.closed) {
+                streams.remove(reqId);
+                return err(502, "Bad Gateway", "servidor no respondió");
             }
-            return p.response != null ? p.response
-                                      : err(500, "Internal", "sin respuesta");
+
+            return new WebResourceResponse(
+                s.mime, s.enc, s.status, reason(s.status),
+                s.headers, s.in);
+
         } catch (Exception e) {
             Log.e(TAG, "fetch error", e);
             return err(500, "Internal", e.toString());
-        } finally {
-            pending.remove(reqId);
         }
     }
 
     private static WebResourceResponse err(int status, String msg, String detail) {
-        String html = "<html><body style='font-family:sans-serif'>"
+        String html = "<html><body style='font-family:sans-serif;background:#111;color:#eee;padding:20px'>"
                     + "<h2>" + status + " " + msg + "</h2>"
                     + "<p>" + detail + "</p></body></html>";
         Map<String, String> h = new HashMap<>();
@@ -94,11 +126,10 @@ public class TodusBridge {
             new ByteArrayInputStream(html.getBytes()));
     }
 
-    public static void onResponse(String reqId, int status,
-                                  String headersJson, byte[] body) {
-        Pending p = pending.get(reqId);
-        if (p == null) return;
-
+    // Llamados desde Python
+    public static void onStreamStart(String reqId, int status, String headersJson) {
+        Stream s = streams.get(reqId);
+        if (s == null) return;
         try {
             JSONObject headers = new JSONObject(headersJson);
             String mime = "application/octet-stream";
@@ -110,13 +141,12 @@ public class TodusBridge {
                 String[] parts = ct.split(";");
                 mime = parts[0].trim();
                 for (int i = 1; i < parts.length; i++) {
-                    String s = parts[i].trim();
-                    if (s.toLowerCase().startsWith("charset=")) {
-                        enc = s.substring(8).trim().replace("\"", "");
+                    String p = parts[i].trim();
+                    if (p.toLowerCase().startsWith("charset=")) {
+                        enc = p.substring(8).trim().replace("\"", "");
                     }
                 }
             }
-
             Map<String, String> respHeaders = new HashMap<>();
             Iterator<String> keys = headers.keys();
             while (keys.hasNext()) {
@@ -124,30 +154,29 @@ public class TodusBridge {
                 String kl = k.toLowerCase();
                 if (kl.equals("content-encoding") ||
                     kl.equals("content-length") ||
-                    kl.equals("transfer-encoding")) {
-                    continue;
-                }
+                    kl.equals("transfer-encoding")) continue;
                 respHeaders.put(k, headers.getString(k));
             }
-
-            if (body == null) body = new byte[0];
-
-            p.response = new WebResourceResponse(
-                mime, enc, status, reason(status), respHeaders,
-                new ByteArrayInputStream(body));
+            s.status = status;
+            s.mime = mime;
+            s.enc = enc;
+            s.headers = respHeaders;
         } catch (Exception e) {
-            Log.e(TAG, "onResponse error", e);
-            p.error = e.toString();
-        } finally {
-            p.latch.countDown();
+            Log.e(TAG, "stream start error", e);
         }
     }
 
-    public static void onError(String reqId, String error) {
-        Pending p = pending.get(reqId);
-        if (p == null) return;
-        p.error = error;
-        p.latch.countDown();
+    public static void onStreamChunk(String reqId, byte[] data) {
+        Stream s = streams.get(reqId);
+        if (s == null) return;
+        s.write(data);
+    }
+
+    public static void onStreamEnd(String reqId) {
+        Stream s = streams.get(reqId);
+        if (s == null) return;
+        s.close();
+        streams.remove(reqId);
     }
 
     private static String reason(int code) {
