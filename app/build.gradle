@@ -44,7 +44,9 @@ chaquopy {
         version = "3.11"
         buildPython "python3"
         pip {
+            install "todus-sdk"
             install "requests"
+            install "pysocks"
             install "cloudscraper"
             install "websocket-client"
             install "protobuf"
