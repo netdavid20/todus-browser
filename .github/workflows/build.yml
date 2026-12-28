@@ -1,64 +1,49 @@
-plugins {
-    id 'com.android.application'
-    id 'com.chaquo.python'
-}
+name: Build 32-bit APK
 
-android {
-    namespace 'cu.todusbrowser'
-    compileSdk 34
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
 
-    defaultConfig {
-        applicationId "cu.todusbrowser"
-        minSdk 24
-        targetSdk 34
-        versionCode 1
-        versionName "1.0"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-        ndk {
-            abiFilters "armeabi-v7a"
-        }
-    }
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
 
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
-    buildTypes {
-        debug {
-            minifyEnabled false
-        }
-        release {
-            minifyEnabled false
-        }
-    }
-}
+      - name: Configurar SDK de Android
+        run: |
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
 
-dependencies {
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'androidx.core:core:1.12.0'
-    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
-}
+      - name: Aceptar licencias e instalar plataforma 34
+        run: |
+          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" || true
 
-chaquopy {
-    defaultConfig {
-        version = "3.11"
-        buildPython "python3"
-        pip {
-            install "todus-sdk"
-        }
-    }
-    sourceSets {
-        main {
-            srcDir "src/main/python"
-        }
-    }
-}
+      - name: Descargar Gradle 8.5
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.5-bin.zip
+          unzip -q gradle-8.5-bin.zip
+          echo "$PWD/gradle-8.5/bin" >> $GITHUB_PATH
 
-configurations.all {
-    resolutionStrategy {
-        force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
-    }
-}
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace --info
+
+      - name: Upload APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: todus-browser-32bit
+          path: app/build/outputs/apk/debug/app-debug.apk
